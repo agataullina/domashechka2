@@ -1,0 +1,260 @@
+#ЗАГРУЗКА И ПОДГОТОВКА ДАННЫХ
+import pandas as pd
+import matplotlib.pyplot as plt
+
+# Загружаем Excel-файл
+df = pd.read_excel('SALARY_DATASET.xlsx', sheet_name='Лист1')
+
+# Извлекаем месяцы (1–60) и зарплаты
+months = df.iloc[0, 1:].astype(int).values
+salaries = df.iloc[1, 1:].astype(float).values
+
+# Создаем временной ряд с датами (январь 2013 – декабрь 2017)
+date_range = pd.date_range(start='2013-01', periods=60, freq='MS')
+salary_df = pd.DataFrame({'Salary': salaries}, index=date_range)
+
+# График исходного ряда
+plt.figure(figsize=(12, 5))
+plt.plot(salary_df.index, salary_df['Salary'], label='Фактическая зарплата', color='blue')
+plt.title('Среднемесячная зарплата в РФ (2013–2017)')
+plt.xlabel('Год')
+plt.ylabel('Зарплата, руб.')
+plt.grid(True)
+plt.legend()
+plt.tight_layout()
+plt.show()
+
+#ОБУЧЕНИЕ МОДЕЛИ ХОЛЬТА-УИНТЕРСА
+from statsmodels.tsa.holtwinters import ExponentialSmoothing
+
+# Модель с аддитивным трендом и сезонностью (период = 12)
+model = ExponentialSmoothing(
+    salary_df['Salary'],
+    trend='add',
+    seasonal='add',
+    seasonal_periods=12
+).fit()
+
+# Вывод параметров модели Хольта-Уинтерса
+print("ПАРАМЕТРЫ МОДЕЛИ ХОЛЬТА-УИНТЕРСА")
+print(f"Сглаживание уровня (alpha): {model.params['smoothing_level']:.6f}")
+print(f"Сглаживание тренда (beta): {model.params['smoothing_trend']:.6f}")
+print(f"Сглаживание сезонности (gamma): {model.params['smoothing_seasonal']:.6f}")
+print(f"Начальное значение уровня: {model.params['initial_level']:.2f}")
+print(f"Начальное значение тренда: {model.params['initial_trend']:.6f}")
+
+# Вывод начальных значений сезонности
+print("\nНачальные значения сезонности:")
+seasonal_initials = model.params['initial_seasons']
+for i, value in enumerate(seasonal_initials[:12]):  # Показываем первые 12 значений (год)
+    print(f"  Период {i+1}: {value:.6f}")
+
+#Прогноз на 24 месяца (2 года: 2018–2019)
+forecast_steps = 24
+forecast = model.forecast(steps=forecast_steps)
+forecast_dates = pd.date_range(start='2018-01', periods=forecast_steps, freq='MS')
+forecast_series = pd.Series(forecast.values, index=forecast_dates)
+
+#ВИЗУАЛИЗАЦИЯ ПРОГНОЗА
+plt.figure(figsize=(14, 7))
+plt.plot(salary_df.index, salary_df['Salary'], label='Факт (2013–2017)', color='blue')
+plt.plot(forecast_series.index, forecast_series, label='Прогноз (2018–2019)', color='red', linestyle='--')
+plt.axvline(x=salary_df.index[-1], color='gray', linestyle=':', label='Граница прогноза')
+plt.title('Прогноз зарплаты с помощью модели Хольта-Уинтерса')
+plt.xlabel('Год')
+plt.ylabel('Зарплата, руб.')
+plt.legend()
+plt.grid(True)
+plt.tight_layout()
+plt.show()
+
+#ПРОВЕРКА АДЕКВАТНОСТИ МОДЕЛИ
+import numpy as np
+from statsmodels.stats.stattools import durbin_watson
+from scipy.stats import skew, kurtosis, ttest_1samp, norm
+
+#Остатки модели
+residuals = model.resid
+residuals = residuals[~np.isnan(residuals)]  # Удаляем NaN значения
+
+#Критерий Дарбина–Уотсона с p-value
+dw = durbin_watson(residuals)
+# Для DW теста p-value рассчитывается отдельно
+dw_p_value = "н/д"  # Стандартная библиотека не предоставляет p-value для DW
+
+#Асимметрия и эксцесс с тестами значимости
+skew_val = skew(residuals)
+# Тест значимости для асимметрии
+skew_se = np.sqrt(6/len(residuals))  # Стандартная ошибка асимметрии
+skew_z = skew_val / skew_se
+skew_p_value = 2 * (1 - norm.cdf(abs(skew_z)))  # Двусторонний тест
+
+kurt_val = kurtosis(residuals)  # эксцесс = kurtosis - 3
+# Тест значимости для эксцесса
+kurt_se = np.sqrt(24/len(residuals))  # Стандартная ошибка эксцесса
+kurt_z = kurt_val / kurt_se
+kurt_p_value = 2 * (1 - norm.cdf(abs(kurt_z)))  # Двусторонний тест
+
+#t-тест: среднее остатков = 0?
+t_stat, t_p_val = ttest_1samp(residuals, popmean=0)
+
+# Визуализация остатков
+plt.figure(figsize=(12, 4))
+plt.plot(salary_df.index, residuals, 'o', color='purple', markersize=4)
+plt.axhline(0, color='black', linewidth=1)
+plt.title('Остатки модели')
+plt.xlabel('Дата')
+plt.ylabel('Остаток')
+plt.grid(True)
+plt.tight_layout()
+plt.show()
+
+#Гистограмма остатков
+plt.figure(figsize=(8, 5))
+plt.hist(residuals, bins=15, color='lightblue', edgecolor='black', density=True)
+# Добавляем нормальное распределение для сравнения
+x_norm = np.linspace(residuals.min(), residuals.max(), 100)
+y_norm = norm.pdf(x_norm, np.mean(residuals), np.std(residuals))
+plt.plot(x_norm, y_norm, 'r-', linewidth=2, label='Нормальное распределение')
+plt.title('Гистограмма остатков')
+plt.xlabel('Остаток')
+plt.ylabel('Плотность')
+plt.legend()
+plt.grid(True)
+plt.tight_layout()
+plt.show()
+
+#Диаграмма асимметрии и эксцесса
+plt.figure(figsize=(8, 5))
+metrics = ['Асимметрия', 'Эксцесс', 't-тест']
+values = [skew_val, kurt_val, t_stat]
+p_values = [skew_p_value, kurt_p_value, t_p_val]
+colors = ['orange', 'green', 'blue']
+
+fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12, 5))
+
+# График значений статистик
+bars = ax1.bar(metrics, values, color=colors)
+ax1.set_title('Статистики остатков')
+ax1.set_ylabel('Значение')
+ax1.axhline(0, color='black', linewidth=0.8)
+ax1.grid(True, alpha=0.3)
+
+# Подписи значений над столбцами
+for bar, value in zip(bars, values):
+    ax1.text(bar.get_x() + bar.get_width() / 2,
+             bar.get_height() + (0.05 if value >= 0 else -0.15),
+             f'{value:.3f}',
+             ha='center',
+             va='bottom' if value >= 0 else 'top')
+
+# График p-values
+p_bars = ax2.bar(metrics, p_values, color=colors, alpha=0.7)
+ax2.set_title('P-values статистических тестов')
+ax2.set_ylabel('P-value')
+ax2.axhline(0.05, color='red', linestyle='--', linewidth=1, label='α = 0.05')
+ax2.set_yscale('log')
+ax2.legend()
+ax2.grid(True, alpha=0.3)
+# Подписи p-values
+for bar, p_val in zip(p_bars, p_values):
+    ax2.text(bar.get_x() + bar.get_width() / 2,
+             bar.get_height() * 1.1,
+             f'{p_val:.4f}',
+             ha='center',
+             va='bottom')
+
+plt.tight_layout()
+plt.show()
+
+#ИНТЕРПРЕТАЦИЯ РЕЗУЛЬТАТОВ (все принты)
+print("ПРОВЕРКА АДЕКВАТНОСТИ МОДЕЛИ - СТАТИСТИЧЕСКИЕ ТЕСТЫ")
+
+print(f"\nКРИТЕРИЙ ДАРБИНА-УОТСОНА:")
+print(f"  Статистика DW: {dw:.3f}")
+print(f"  Интерпретация: {'автокорреляции нет' if 1.5 < dw < 2.5 else 'возможна автокорреляция'}")
+
+print(f"\nТЕСТ НА АСИММЕТРИЮ:")
+print(f"  Коэффициент асимметрии: {skew_val:.3f}")
+print(f"  Z-статистика: {skew_z:.3f}")
+print(f"  P-value: {skew_p_value:.4f}")
+print(f"  Вывод: {'асимметрия не значима' if skew_p_value > 0.05 else 'асимметрия значима'}")
+
+print(f"\nТЕСТ НА ЭКСЦЕСС:")
+print(f"  Коэффициент эксцесса: {kurt_val:.3f}")
+print(f"  Z-статистика: {kurt_z:.3f}")
+print(f"  P-value: {kurt_p_value:.4f}")
+print(f"  Вывод: {'эксцесс не значим' if kurt_p_value > 0.05 else 'эксцесс значим'}")
+
+print(f"\nT-ТЕСТ ДЛЯ СРЕДНЕГО:")
+print(f"  t-статистика: {t_stat:.3f}")
+print(f"  P-value: {t_p_val:.4f}")
+print(f"  Вывод: {'среднее не отличается от 0' if t_p_val > 0.05 else 'среднее отличается от 0'}")
+
+print(f"\nОБЩИЙ ВЫВОД:")
+adequate_tests = sum([dw > 1.5 and dw < 2.5, skew_p_value > 0.05, kurt_p_value > 0.05, t_p_val > 0.05])
+print(f"  Пройдено тестов адекватности: {adequate_tests}/4")
+if adequate_tests >= 3:
+    print("Модель адекватна для прогнозирования")
+else:
+    print("Модель может требовать доработки")
+
+#ДОПОЛНИТЕЛЬНЫЕ МЕТРИКИ КАЧЕСТВА МОДЕЛИ
+from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
+
+# Получаем подогнанные значения модели на обучающих данных
+fitted_values = model.fittedvalues
+
+# Вычисляем метрики качества
+mae = mean_absolute_error(salary_df['Salary'], fitted_values)
+mse = mean_squared_error(salary_df['Salary'], fitted_values)
+rmse = np.sqrt(mse)
+r2 = r2_score(salary_df['Salary'], fitted_values)
+
+# Процентная ошибка (Mean Absolute Percentage Error - MAPE)
+mape = np.mean(np.abs((salary_df['Salary'] - fitted_values) / salary_df['Salary'])) * 100
+# Средняя абсолютная ошибка в процентах от средней зарплаты
+mae_percentage = (mae / np.mean(salary_df['Salary'])) * 100
+# Вычисляем точность модели (1 - MAPE/100)
+accuracy = (1 - mape/100) * 100
+
+print("\nМЕТРИКИ КАЧЕСТВА МОДЕЛИ")
+print(f"Средняя абсолютная ошибка (MAE): {mae:.2f} руб.")
+print(f"Средняя квадратичная ошибка (MSE): {mse:.2f}")
+print(f"Среднеквадратичная ошибка (RMSE): {rmse:.2f} руб.")
+print(f"R² (коэффициент детерминации): {r2:.4f}")
+print(f"Процентная ошибка (MAPE): {mape:.2f}%")
+print(f"MAE в % от средней зарплаты: {mae_percentage:.2f}%")
+print(f"Точность модели: {accuracy:.2f}%")
+
+# Дополнительные статистики остатков
+residuals_std = np.std(residuals)
+residuals_range = np.max(residuals) - np.min(residuals)
+
+print(f"\nСТАТИСТИКА ОСТАТКОВ")
+print(f"Стандартное отклонение остатков: {residuals_std:.2f} руб.")
+print(f"Размах остатков: {residuals_range:.2f} руб.")
+print(f"Минимальный остаток: {np.min(residuals):.2f} руб.")
+print(f"Максимальный остаток: {np.max(residuals):.2f} руб.")
+print(f"Медиана остатков: {np.median(residuals):.2f} руб.")
+
+# Сравнение со средним значением зарплаты
+mean_salary = np.mean(salary_df['Salary'])
+print(f"\nСРАВНЕНИЕ СО СРЕДНЕЙ ЗАРПЛАТОЙ")
+print(f"Средняя зарплата за период: {mean_salary:.2f} руб.")
+print(f"MAE составляет {mae_percentage:.2f}% от средней зарплаты")
+print(f"RMSE составляет {(rmse/mean_salary)*100:.2f}% от средней зарплаты")
+
+# Интерпретация R^2
+if r2 > 0.9:
+    r2_interpretation = "отличное"
+elif r2 > 0.7:
+    r2_interpretation = "хорошее"
+elif r2 > 0.5:
+    r2_interpretation = "удовлетворительное"
+else:
+    r2_interpretation = "слабое"
+
+print(f"\nИНТЕРПРЕТАЦИЯ МЕТРИК")
+print(f"R² = {r2:.4f} - {r2_interpretation} качество модели")
+print(f"MAPE = {mape:.2f}% - средняя ошибка прогноза составляет {mape:.2f}% от фактических значений")
